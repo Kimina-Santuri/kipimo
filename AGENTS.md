@@ -253,3 +253,13 @@ User: the scope's grid moved even when idle (the seconds grid scrolled with the 
 last picture while Live is stopped (helper connected), or after 1 s of silence without the helper; "stopped" shows
 bottom left. Scope menu → "Keep scrolling when Live stops" (`scopeRunsWhenStopped`, default off) restores the old
 behaviour. Verified with fake helper (play 6 s, then stop): 0 changed pixels in the scope over 3 s after the stop.
+
+### 2026-11-30: published
+- GitHub: github.com/Kimina-Santuri/kipimo (public, MIT, like Kilele). README (features, install, permissions, the Live
+  helper, build, privacy), LICENSE, `scripts/release.sh VERSION "notes"` (version bump, selftest, build, zip, tag,
+  push, GitHub release). Test helpers moved into `scripts/test/` (winid.swift, fake*.py); AGENTS.md scrubbed of the
+  user's controller list.
+- Release v1.0.0: Kipimo.zip (470 KB, arm64, signed with "Kilele Local Signing" = unsigned for others, helper
+  inside). Downloaded back and checked.
+- Website: Tech card and Downloads entry (see the website's AGENTS.md, 2026-11-30).
+- After the release: the scope note shows "0 ms" instead of "−0 ms".

@@ -1254,7 +1254,10 @@ final class ScopeModule: ModuleView {
                 }
                 gridNote = "\(num(st.bpm, st.bpm.rounded() == st.bpm ? 0 : 2)) BPM · \(st.num)/\(st.den)"
                 if drifting { gridNote += " · kicks drift against Live's grid (track not warped?)" }
-                else if let k = kickOffsetMs { gridNote += " · kicks \(k >= 0 ? "+" : "−")\(Int(abs(k).rounded())) ms" }
+                else if let k = kickOffsetMs {
+                    let ms = Int(k.rounded())
+                    gridNote += " · kicks \(ms > 0 ? "+" : (ms < 0 ? "−" : ""))\(abs(ms)) ms"   // "0 ms", never "−0 ms"
+                }
             } else {
                 let step = len <= 0.1 ? 0.01 : (len <= 0.5 ? 0.05 : (len <= 1 ? 0.1 : (len <= 2 ? 0.25 : (len <= 4 ? 0.5 : 1))))
                 let end = s.scopeEndSeconds
