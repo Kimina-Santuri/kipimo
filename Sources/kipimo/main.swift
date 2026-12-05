@@ -42,6 +42,7 @@ case "analyze":
             }
             inter.withUnsafeBufferPointer { analyzer.process($0.baseAddress!, frames: n) }
         }
+        analyzer.finish()
         let s = analyzer.snapshot()
         print("File:         \(url.lastPathComponent)  (\(Int(fmtIn.sampleRate)) Hz, \(String(format: "%.1f", s.measuredSeconds)) s)")
         print("Integrated:   \(fmt(s.integrated, "LUFS"))")

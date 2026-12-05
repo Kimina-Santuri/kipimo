@@ -120,7 +120,10 @@ public final class Analyzer: @unchecked Sendable {
             let lf = lr[2 * i], rf = lr[2 * i + 1]
             let l = Double(lf), r = Double(rf)
             var tp = truePeak.process(left: l, right: r)
-            if tpIgnore > 0 { tpIgnore -= 1; tp = (0, 0) }
+            let ignoring = tpIgnore > 0
+            if ignoring { tpIgnore -= 1; tp = (0, 0) }
+            // A true peak can never be lower than a sample peak, including at file boundaries.
+            if !ignoring { tp = (max(tp.0, abs(l)), max(tp.1, abs(r))) }
             tpBlock = max(tpBlock, max(tp.0, tp.1))
             if loudness.process(left: l, right: r) {
                 history[historyPos] = Float(loudness.shortTerm)
@@ -232,26 +235,43 @@ public final class Analyzer: @unchecked Sendable {
         lock.withLock { tpIgnore = Int(seconds * sampleRate); truePeak.reset() }
     }
 
-    /// Starts integrated loudness, LRA, maxima and true-peak max again.
-    public func resetLoudness() {
+    /// Drain only the true-peak interpolator when a finite file ends. Duration, loudness,
+    /// spectrum and scope do not gain any synthetic samples. Calling twice is harmless.
+    public func finish() {
         lock.withLock {
-            loudness.reset()
-            tpMax = 0; spMax = 0
-            frames = 0
-            history = [Float](repeating: -.infinity, count: history.count)
-            historyPos = 0; historyCount = 0
+            let p = truePeak.finish()
+            guard tpIgnore == 0 else { return }
+            tpSince = (max(tpSince.0, p.0), max(tpSince.1, p.1))
+            tpMax = max(tpMax, p.0, p.1)
+            tpBlock = max(tpBlock, p.0, p.1)
         }
     }
 
-    /// Everything, including the filters (after a format change or a long gap).
+    private func resetMeasurement() {
+        loudness.reset(); truePeak.reset()
+        tpMax = 0; spMax = 0; tpSince = (0, 0); spSince = (0, 0); tpIgnore = 0
+        tpBlock = 0; tpBlocks = [Double](repeating: 0, count: tpBlocks.count); tpBlockPos = 0
+        frames = 0
+        history = [Float](repeating: -.infinity, count: history.count)
+        historyPos = 0; historyCount = 0
+    }
+
+    /// Starts integrated loudness, LRA, PSR and peak maxima again. Visual history continues.
+    public func resetLoudness() { lock.withLock { resetMeasurement() } }
+
+    /// Everything, including filters, visual histories and partial columns.
     public func resetAll() {
         lock.withLock {
-            loudness.reset(); truePeak.reset(); vuMeter.reset(); vuMidMeter.reset(); stereo.reset(); spectrum.reset()
-            tpMax = 0; spMax = 0; frames = 0; msL = 0; msR = 0
-            tpBlock = 0; tpBlocks = [Double](repeating: 0, count: tpBlocks.count)
-            history = [Float](repeating: -.infinity, count: history.count)
-            historyPos = 0; historyCount = 0
-            scopeFilled = 0
+            resetMeasurement(); vuMeter.reset(); vuMidMeter.reset(); stereo.reset(); spectrum.reset()
+            msL = 0; msR = 0
+            vecRing = [SIMD2<Float>](repeating: .zero, count: vecRing.count); vecPos = 0; vecTick = 0
+            bandRing = [SIMD2<Float>](repeating: .zero, count: bandRing.count); bandPos = 0; bandTick = 0
+            spectrumFrames = 0
+            scopeMinRing = [Float](repeating: 0, count: scopeMinRing.count)
+            scopeMaxRing = scopeMinRing; scopeLowRing = scopeMinRing; scopeMidRing = scopeMinRing; scopeHighRing = scopeMinRing
+            scopePos = 0; scopeFilled = 0; scopeColumns = 0
+            colLow = 0; colMid = 0; colHigh = 0
+            colMin = .greatestFiniteMagnitude; colMax = -.greatestFiniteMagnitude; colCount = 0
         }
     }
 }

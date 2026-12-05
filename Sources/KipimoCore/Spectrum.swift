@@ -175,6 +175,7 @@ final class SpectrumAnalyzer {
     }
 
     func reset() {
+        write = 0; sinceHop = 0
         for i in 0..<size { ringL[i] = 0; ringR[i] = 0 }
         lineA = [Float](repeating: -150, count: SpectrumAnalyzer.pointCount)
         lineB = lineA; averageA = lineA; holdA = lineA; rawA = lineA

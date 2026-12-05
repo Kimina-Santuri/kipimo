@@ -9,8 +9,9 @@ struct LoudnessMeter {
     private var subSum = 0.0, subCount = 0
     private var subBlocks: [Double]              // ring of the last 30 sub-block mean energies (3 s)
     private var subIndex = 0, subFilled = 0
-    private(set) var gatingBlocks: [Double] = [] // 400 ms block energies, one per 100 ms (75 % overlap)
-    private(set) var shortTermValues: [Double] = [] // 3 s energies, one per 100 ms, for LRA
+    private var gatingBlocks = EnergyDistribution()
+    private var shortTermValues = EnergyDistribution()
+    private static let absoluteGate = 1.1724653045822964e-7
 
     private(set) var momentary = -Double.infinity
     private(set) var shortTerm = -Double.infinity
@@ -52,13 +53,13 @@ struct LoudnessMeter {
             let e = mean(last: 4)
             momentary = Self.lufs(e)
             maxMomentary = max(maxMomentary, momentary)
-            gatingBlocks.append(e)
+            if e > Self.absoluteGate { gatingBlocks.insert(e) }
         }
         if subFilled >= 30 {
             let e = mean(last: 30)
             shortTerm = Self.lufs(e)
             maxShortTerm = max(maxShortTerm, shortTerm)
-            shortTermValues.append(e)
+            if e > Self.absoluteGate { shortTermValues.insert(e) }
         } else if subFilled >= 4 {
             // Before 3 s, show what there is so the number doesn't sit empty.
             shortTerm = Self.lufs(mean(last: subFilled))
@@ -73,35 +74,29 @@ struct LoudnessMeter {
 
     /// Gated integrated loudness (absolute gate −70 LUFS, relative gate −10 LU).
     var integrated: Double {
-        let absGate = 1.1724653045822964e-7 // energy at −70 LUFS: 10^((−70 + 0.691) / 10)
-        var sum = 0.0, n = 0
-        for e in gatingBlocks where e > absGate { sum += e; n += 1 }
-        guard n > 0 else { return -.infinity }
-        let relGate = sum / Double(n) * 0.1  // −10 LU
-        sum = 0; n = 0
-        for e in gatingBlocks where e > absGate && e > relGate { sum += e; n += 1 }
-        return n > 0 ? Self.lufs(sum / Double(n)) : -.infinity
+        let absolute = gatingBlocks.above(Self.absoluteGate)
+        guard absolute.count > 0 else { return -.infinity }
+        let threshold = max(Self.absoluteGate, absolute.sum / Double(absolute.count) * 0.1)
+        let gated = gatingBlocks.above(threshold)
+        return gated.count > 0 ? Self.lufs(gated.sum / Double(gated.count)) : -.infinity
     }
 
-    /// Loudness range in LU (EBU Tech 3342): spread of gated short-term values, 10th to 95th percentile.
+    /// Exact 10th/95th percentiles after the EBU absolute and relative gates.
     var loudnessRange: Double {
-        let absGate = 1.1724653045822964e-7
-        var kept = shortTermValues.filter { $0 > absGate }
-        guard !kept.isEmpty else { return 0 }
-        let relGate = kept.reduce(0, +) / Double(kept.count) * 0.01  // −20 LU
-        kept = kept.filter { $0 > relGate }
-        guard kept.count > 1 else { return 0 }
-        let sorted = kept.map { Self.lufs($0) }.sorted()
-        func pct(_ p: Double) -> Double { sorted[min(sorted.count - 1, Int((Double(sorted.count - 1) * p).rounded()))] }
-        return pct(0.95) - pct(0.10)
+        let absolute = shortTermValues.above(Self.absoluteGate)
+        guard absolute.count > 0 else { return 0 }
+        let threshold = max(Self.absoluteGate, absolute.sum / Double(absolute.count) * 0.01)
+        guard let lo = shortTermValues.percentile(0.10, above: threshold),
+              let hi = shortTermValues.percentile(0.95, above: threshold) else { return 0 }
+        return Self.lufs(hi) - Self.lufs(lo)
     }
 
     mutating func reset() {
         for i in 0..<2 { shelf[i].reset(); highPass[i].reset() }
         subSum = 0; subCount = 0
         subBlocks = Array(repeating: 0, count: 30); subIndex = 0; subFilled = 0
-        gatingBlocks.removeAll(keepingCapacity: true)
-        shortTermValues.removeAll(keepingCapacity: true)
+        gatingBlocks.reset()
+        shortTermValues.reset()
         momentary = -.infinity; shortTerm = -.infinity
         maxMomentary = -.infinity; maxShortTerm = -.infinity
     }

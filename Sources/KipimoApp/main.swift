@@ -120,10 +120,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Theme.followLive = settings.colors == "live"
         LiveTheme.shared.refresh()
         LiveSync.shared.start()
-        // Live's theme: checked every 2 s (a file date and a couple of lookups) and when Live starts.
-        themeTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.checkTheme() }
-        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.checkTheme()
+        // Live's theme: Live writes Preferences.cfg when it quits, so check when Live starts or quits and when the
+        // Mac switches light/dark; a slow timer (60 s) is only a safety net. (Every 2 s cost ~1 % CPU: each check
+        // asks Launch Services for every running app's bundle id.)
+        themeTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.checkTheme() }
+        themeTimer?.tolerance = 10
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                if (app?.bundleIdentifier ?? "").hasPrefix("com.ableton.live") {
+                    // Preferences.cfg is written as Live quits: look again a moment later too.
+                    self?.checkTheme()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self?.checkTheme() }
+                }
+            }
+        }
+        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("AppleInterfaceThemeChangedNotification"), object: nil, queue: .main) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self?.checkTheme() }
         }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)

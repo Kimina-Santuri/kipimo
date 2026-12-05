@@ -97,22 +97,19 @@ final class Capture {
     private var tapFormat = AudioStreamBasicDescription()
     private var watchTimer: Timer?
     private let ring = kp_ring_create(1 << 17)!   // ~2.7 s at 48 kHz
-    private var thread: Thread?
+    private var analysisWorker: CaptureWorker?
+    private var fileWorker: CaptureWorker?
     private let ioQueue = DispatchQueue(label: "kipimo.io", qos: .userInteractive)
     /// Last time audio arrived (any level), for the "is anything coming in" hint.
-    private(set) var lastAudio = Date.distantPast
-    private(set) var lastLoud = Date.distantPast
+    private var _lastAudio = Date.distantPast, _lastLoud = Date.distantPast
+    var lastAudio: Date { lock.withLock { _lastAudio } }
+    var lastLoud: Date { lock.withLock { _lastLoud } }
 
     deinit { stop(); kp_ring_destroy(ring) }
 
     func start(_ source: Source) {
         stop()
         self.source = source
-        if thread == nil {
-            let t = Thread { [weak self] in self?.analysisLoop() }
-            t.name = "kipimo.analysis"; t.qualityOfService = .userInitiated
-            t.start(); thread = t
-        }
         refresh()
         watchTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.refresh() }
     }
@@ -125,6 +122,7 @@ final class Capture {
 
     /// Which process objects the current source means right now.
     private func targets() -> [AudioObjectID]? {
+        if case .allSound = source { return nil }    // no need to list every audio process (each a property read)
         let procs = CA.processes()
         switch source {
         case .live:
@@ -200,7 +198,7 @@ final class Capture {
         let channels = max(1, fmt.mChannelsPerFrame)
         let ring = self.ring
         var proc: AudioDeviceIOProcID?
-        err = AudioDeviceCreateIOProcIDWithBlock(&proc, aggID, ioQueue) { [weak self] _, inData, _, _, _ in
+        err = AudioDeviceCreateIOProcIDWithBlock(&proc, aggID, ioQueue) { _, inData, _, _, _ in
             let abl = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inData))
             guard abl.count > 0 else { return }
             if nonInterleaved || abl.count > 1 {
@@ -213,22 +211,17 @@ final class Capture {
                 let frames = Int(abl[0].mDataByteSize) / MemoryLayout<Float>.size / Int(channels)
                 kp_ring_write_interleaved(ring, d, frames, channels)
             }
-            self?.lastAudio = Date()
         }
         guard err == noErr, let proc else { teardown(); status = .failed("Couldn't start listening (error \(err))"); return }
         procID = proc
+        let rate = fmt.mSampleRate
+        let a = Analyzer(sampleRate: rate)
+        configure?(a)
+        a.ignoreTruePeak()
+        lock.withLock { _analyzer = a }
         err = AudioDeviceStart(aggID, proc)
         guard err == noErr else { teardown(); status = .failed("Couldn't start listening (error \(err))"); return }
-
-        let rate = fmt.mSampleRate
-        lock.withLock {
-            if _analyzer?.sampleRate != rate {
-                let a = Analyzer(sampleRate: rate)
-                configure?(a)
-                _analyzer = a
-            }
-            _analyzer?.ignoreTruePeak()
-        }
+        startAnalysis()
         status = .listening(source.title, rate)
     }
 
@@ -238,6 +231,11 @@ final class Capture {
             AudioDeviceDestroyIOProcID(aggregateID, procID)
         }
         procID = nil
+        ioQueue.sync {}  // any callback already dispatched must finish before reusing/freeing the ring
+        fileWorker?.stop(); fileWorker = nil
+        analysisWorker?.stop(); analysisWorker = nil
+        kp_ring_clear(ring)
+        lock.withLock { _analyzer = nil; _lastAudio = .distantPast; _lastLoud = .distantPast }
         if aggregateID != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(aggregateID) }
         aggregateID = AudioObjectID(kAudioObjectUnknown)
         if tapID != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tapID) }
@@ -257,42 +255,66 @@ final class Capture {
         let frames = Int(buf.frameLength)
         let l = ch[0], r = buf.format.channelCount > 1 ? ch[1] : ch[0]
         lock.withLock { let a = Analyzer(sampleRate: rate); configure?(a); _analyzer = a }
-        if thread == nil {
-            let t = Thread { [weak self] in self?.analysisLoop() }
-            t.name = "kipimo.analysis"; t.start(); thread = t
-        }
+        guard frames > 0 else { status = .failed("The audio file is empty"); return }
+        startAnalysis()
         status = .listening(url.lastPathComponent, rate)
         let ring = self.ring
-        let feeder = Thread { [weak self] in
-            var pos = 0
-            let chunk = Int(rate / 100)
-            var next = Date()
-            while self != nil {
-                let n = min(chunk, frames - pos)
-                kp_ring_write_planar(ring, l + pos, r + pos, n)
-                self?.lastAudio = Date()
-                pos += n; if pos >= frames { pos = 0 }
-                next += Double(n) / rate
-                let wait = next.timeIntervalSinceNow
-                if wait > 0 { usleep(useconds_t(wait * 1_000_000)) }
+        var pos = 0
+        let chunk = max(1, Int(rate / 100))
+        fileWorker = CaptureWorker(label: "kipimo.file", interval: Double(chunk) / rate) {
+            // Keep the PCM buffer alive as long as its channel pointers can be used.
+            withExtendedLifetime(buf) {
+                var remaining = chunk
+                while remaining > 0 {
+                    let n = min(remaining, frames - pos)
+                    kp_ring_write_planar(ring, l + pos, r + pos, n)
+                    remaining -= n; pos += n
+                    if pos == frames { pos = 0 }
+                }
             }
-            _ = buf
         }
-        feeder.start()
     }
 
-    private func analysisLoop() {
+    /// Silence handling (CPU, 2026-12-05): "All Mac sound" listens around the clock, and analysing digital silence
+    /// cost ~6 % of a core. After `quietAfter` seconds below −120 dBFS the meters have settled (momentary, short-term,
+    /// VU and spectrum fall to their floor; silence never counts towards integrated loudness or LRA, it's below the
+    /// −70 LUFS gate), so blocks are skipped and the worker checks 20 times a second instead of 250 until sound returns.
+    private static let quietAfter = 5.0, silenceFloor: Float = 1e-6
+    private var silentFrames = 0, idle = false
+
+    private func startAnalysis() {
+        silentFrames = 0; idle = false
+        analysisWorker = CaptureWorker(label: "kipimo.analysis", interval: 0.004) { [weak self] in
+            self?.drainAudio()
+        }
+    }
+
+    private func drainAudio() {
+        // Bounded work lets stop/source changes finish promptly, even if the ring was full.
         let maxFrames = 2048
-        let buf = UnsafeMutablePointer<Float>.allocate(capacity: maxFrames * 2)
-        while true {
-            let n = kp_ring_read(ring, buf, maxFrames)
-            if n == 0 { usleep(4000); continue }
-            guard let a = analyzer else { continue }
-            a.process(buf, frames: n)
-            // Anything above about −80 dBFS counts as sound (for auto reset after silence).
-            var peak: Float = 0
-            for i in 0..<(n * 2) { peak = max(peak, abs(buf[i])) }
-            if peak > 1e-4 { lastLoud = Date() }
+        withUnsafeTemporaryAllocation(of: Float.self, capacity: maxFrames * 2) { buf in
+            for _ in 0..<8 {
+                let n = kp_ring_read(ring, buf.baseAddress!, maxFrames)
+                if n == 0 { break }
+                guard let a = analyzer else { continue }
+                var peak: Float = 0
+                for i in 0..<(n * 2) { peak = max(peak, abs(buf[i])) }
+                if peak < Self.silenceFloor {
+                    silentFrames += n
+                    if Double(silentFrames) > Self.quietAfter * a.sampleRate {
+                        if !idle { idle = true; analysisWorker?.setInterval(0.05, leeway: .milliseconds(20)) }
+                    } else { a.process(buf.baseAddress!, frames: n) }
+                } else {
+                    silentFrames = 0
+                    if idle { idle = false; analysisWorker?.setInterval(0.004, leeway: .milliseconds(1)) }
+                    a.process(buf.baseAddress!, frames: n)
+                }
+                let now = Date()
+                lock.withLock {
+                    _lastAudio = now
+                    if peak > 1e-4 { _lastLoud = now }
+                }
+            }
         }
     }
 }

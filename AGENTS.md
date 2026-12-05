@@ -6,8 +6,8 @@ app (SwiftPM, macOS 14.2+ for Core Audio process taps). Swahili *kipimo* = measu
 ## Layout
 
 - `Sources/KipimoCore`: the meters, no UI. `Loudness.swift` (BS.1770-4 K-weighting for any rate, momentary 400 ms,
-  short-term 3 s, gated integrated, LRA per EBU Tech 3342), `TruePeak.swift` (4× polyphase Kaiser sinc, 2× above
-  48 kHz, centred on input samples), `Stereo.swift` (correlation/width/balance overall + 4 LR4 bands at 150 Hz,
+  short-term 3 s, gated integrated, LRA per EBU Tech 3342), `TruePeak.swift` (8× polyphase Kaiser sinc to 48 kHz, 4× to 96 kHz,
+  2× above, centred on input samples), `Stereo.swift` (correlation/width/balance overall + 4 LR4 bands at 150 Hz,
   1.5 kHz, 7 kHz; VU ballistics), `Spectrum.swift` (vDSP FFT 8192/16384, Hann, 256 log points, tilt, release),
   `Analyzer.swift` (feeds all, `snapshot()` under a lock), `SelfTest.swift` (EBU 3341/3342 cases synthesised).
 - `Sources/KipimoRing`: C lock-free SPSC ring (IOProc → analysis thread, no allocation on the audio side).
@@ -23,9 +23,9 @@ app (SwiftPM, macOS 14.2+ for Core Audio process taps). Swahili *kipimo* = measu
 - `./scripts/build.sh [--install]` → build/Kipimo.app (signed with "Kilele Local Signing" so the audio-recording
   and Accessibility permissions survive rebuilds).
 - `.build/release/kipimo selftest` must pass (all EBU cases at 44.1/48/96 kHz, true peak, VU, stereo, spectrum).
-- Silent capture test: `afplay x.wav & open -n build/Kipimo.app --args --probe 12 --probe-pid $!` taps that
-  process **muted** (only a fraction of a second is heard before the tap starts) and writes
-  `~/Library/Logs/Kipimo-probe.log`, then quits.
+- **Never play audio for testing.** Use `--file PATH` to feed the app silently, or the core selftests.
+  Do not use afplay/process-tap probe playback: the probe can quit before playback ends.
+  Preserve the user's defaults and restore any temporary test changes.
 - Drawing: static parts drawn once per resize/theme/setting; moving parts are CAShapeLayer/CATextLayer. Redrawing
   everything with Core Graphics at 30 fps cost ~35 % CPU; layers ~6.5 % (of which ~4 % is the analysis thread).
 
@@ -263,3 +263,144 @@ behaviour. Verified with fake helper (play 6 s, then stop): 0 changed pixels in 
   inside). Downloaded back and checked.
 - Website: Tech card and Downloads entry (see the website's AGENTS.md, 2026-11-30).
 - After the release: the scope note shows "0 ms" instead of "−0 ms".
+
+## 2026-11-30: code review after KATA packaging (no app changes)
+
+User requested a check of Kipimo after building the KATA 2.0.1 shareable pkg. Reviewed the meter core,
+capture lifecycle, Live helper and grid path. No production source, installed app, Live helper, routing,
+preferences, release files or audio playback changed. Worktree was clean before this review; only this
+AGENTS.md was edited. Corrected the stale top-level test instruction that still suggested afplay, and
+updated the top-level true-peak oversampling description to match the code.
+
+Verification:
+- All 60 existing SelfTest.runAll checks pass, across 44.1/48/96 kHz plus stereo/spectrum/VU cases.
+  SwiftPM's normal invocation failed on nested sandbox setup; --disable-sandbox then reached a dsymutil
+  Operation not permitted error. Fallback: compiled the unchanged KipimoCore Swift sources directly with
+  swiftc -O and Accelerate, with a temporary main calling SelfTest.runAll. Log:
+  /private/tmp/kipimo-review-selftest-direct.log. This tests the current source, not an old executable.
+- Extra silent core probes in /private/tmp/kipimo-review; results in
+  /private/tmp/kipimo-review-results.txt. No user files or app defaults used.
+
+Confirmed issues to fix:
+1. Incomplete resets (Analyzer.swift). After 0.5 s at amplitude 0.8 then resetAll, snapshot still reports
+   -1.94 dB sample/true peak in the since-snapshot fields, while max sample peak is -infinity; all 2048
+   vectorscope points and all 2048 band-scope points still contain old samples. After 10 ms of fresh silence,
+   scopeEndSeconds reads 0.51 s: scopeColumns, partial column state, rings/positions/ticks and since-snapshot
+   peaks are not fully reset. Spectrum.reset also leaves write/sinceHop counters as they were.
+2. resetLoudness leaves old PSR history (tpBlock/tpBlocks), and true-peak filter history can repopulate the
+   freshly cleared peak max. A loud section followed by settled quiet audio, then resetLoudness and a new
+   -40 dBFS tone, gives PSR 38.06 LU while new TP max is -40.00 dBTP and S is -39.99 LUFS (PSR should be ~0).
+   Reset immediately after the loud section also makes the new true-peak maximum inherit the old -1.94 dB.
+3. Hard-pan balance (Stereo.swift: Averages.balance): either channel below threshold returns 0 dB, so a
+   left-only signal displays 'centred' in Modules.swift. Reproduced with left sine/right zero. Distinguish
+   both-silent from left-only/right-only and handle the display deliberately.
+4. End-of-file true peaks (CLI analyze path): the interpolator is delayed, but the file analyser snapshots
+   immediately at EOF without draining its filter. A full-scale impulse on the last stereo frame gives
+   sample peak 0.0 dBFS and true peak -61.67 dBTP. Need an explicit meter finalization/drain that does not
+   add synthetic silence to loudness or measured duration; also ensure true peak cannot miss input samples.
+5. Long-session UI cost: every snapshot computes integrated loudness with full-history scans and LRA with
+   full-history filtering/logs/sort, under the analyzer lock. A temporary benchmark of the unchanged getters
+   with synthetic stored 100 ms energies measured: 600 entries (~1 min) 0.034 ms; 36,000 (~1 h) 3.685 ms;
+   108,000 (~3 h) 10.639 ms per integrated+LRA read. UI asks ~30 times/sec. This is a seeded-history benchmark,
+   not an observed three-hour Live run. Cache statistics at measurement cadence or maintain efficient
+   running distributions; retain correct gating rather than truncating the measurement history.
+
+Additional capture code risks (not hardware-reproduced): Capture.stop/teardown never clears the ring or
+joins/cancels the analysis worker. analysisLoop runs forever, retaining self via the weak-self entry call;
+startFile's feeder also runs while self exists and stop() does not stop it. Switching from silent-file mode
+or between sources/formats can retain old queued samples; a surviving file feeder plus a live callback
+would violate the ring's single-producer assumption. The C ring has kp_ring_clear but Capture never calls
+it. Audit lifecycle/serialization and reset at source boundaries before changing it.
+
+Not verified: actual Core Audio capture/source or sample-rate changes, Live grids/PDC/locators, real GUI,
+real long-session CPU, app shutdown lifecycle. No full app build/install or commits/push. All app fixes above
+remain pending; the currently installed version is unchanged.
+
+## 2026-12-01: meter and capture fixes completed locally
+
+Resumed the review with existing uncommitted implementation changes already in the worktree.
+- Full reset now clears snapshot peaks, vector/band rings, spectrum counters, scope time and partial
+  columns. Loudness reset clears true-peak filter and PSR history as well as measurement maxima.
+- Stereo balance distinguishes silence from left-only/right-only input; the UI names the active channel.
+- File analysis drains delayed true peaks at EOF without adding time or silence to the other meters.
+  Incoming sample peaks also bound the true-peak reading from below, except during capture warm-up.
+- Exact AVL energy distributions replace full-history scans and sorts for integrated loudness/LRA;
+  gating and nearest-rank percentiles are preserved without truncating the session.
+- Capture uses cancellable workers, waits for producer/consumer quiescence before clearing its SPSC
+  ring, resets the analyzer at source boundaries, and keeps file PCM storage alive explicitly.
+- Added reset/PSR/pan/EOF/distribution regression cases and scripts/test/worker.swift cancellation checks.
+  Corrected the new EOF sine test to compare against zero-padding: abrupt truncation itself creates
+  reconstruction overshoot, so an infinite-sine crest is not the correct reference.
+
+Verification: release app and CLI compile with `swift build -c release --disable-sandbox
+-debug-info-format none`; default debug-symbol generation is denied by this environment. Worker
+cancellation, no work after stop, repeated stop, and stopping from the worker queue pass. CLI analysis
+of a final-frame full-scale impulse gives 0 dBTP and 0.1 s. Synthetic distribution benchmark at
+600/36,000/108,000 entries: 0.00029/0.00043/0.00047 ms per combined gating/percentile query (10,000
+iterations, optimized build); this is not a measurement of real Live or GUI CPU.
+
+Local app rebuilt at build/Kipimo.app; ad-hoc signature verifies. The usual Kilele Local Signing identity
+is unavailable in this session, so /Applications/Kipimo.app is unchanged to preserve its existing
+permissions. No preferences changed, no audio played, no commit/push/release or Live helper installation.
+Not verified: hardware capture/source/rate changes, real Live grid/locators, GUI behaviour or long-session
+CPU. All 106 core selftest checks pass (log: /private/tmp/kipimo-fixes-selftest.log).
+
+### 2026-12-01: installation retried at the user's request
+The verified local bundle still passes codesign verification. Both the default keychain search and
+an explicit login.keychain-db query return zero valid signing identities. A staging-directory creation
+in /Applications fails with Operation not permitted under the session's filesystem policy; the installed
+app was not stopped or changed. User must copy the local build from a normal Terminal/Finder session.
+
+### 2026-12-01: user installed the fixed build
+User confirmed running the Terminal installation. Installed /Applications/Kipimo.app executable
+SHA-256 matches build/Kipimo.app exactly (b06c08e30c904762d3651366a9dc49895e1377079e1ab7b58165674c4a022d58);
+installed bundle passes codesign --verify --deep --strict. Runtime process inspection is unavailable
+(pgrep cannot access the process list in this session). Live/GUI checks still await user feedback.
+
+### 2026-12-01: Accessibility restored after ad-hoc installation
+User reported repeated Accessibility prompts despite an enabled Settings entry after installing the
+ad-hoc-signed update. Quit, remove Kipimo from Privacy & Security → Accessibility, add the
+/Applications copy again, enable and reopen resolved it (user: “Works now”). Bar opening/permission
+recovery confirmed by user; this does not establish the remaining meter/source-change checks.
+
+### 2026-12-01: hold the docked bar through transient Live Accessibility failures
+User reports the bar vanishes briefly when dropping plug-ins or dragging samples between lanes.
+The existing failure path immediately emits a nil frame (main.swift orders the bar out). Changed
+LiveDock to cache the last placement/window ID and retain it during failed AX reads for two seconds,
+extending through a held left mouse button and two seconds after the last failed drag read. Explicit
+hide/termination/trust loss, detected minimise, detach and stop clear the cache. Failed reads also
+cancel delayed Live-window resizing. Normal window discovery/placement resumes on recovery.
+This is a code-based diagnosis; the user's actual drag has not been instrumented/reproduced here.
+
+Verified: scripts/test/dock-cache.swift passes transient failure, long drag, release grace, timeout,
+recovery and clear checks; full release app builds with sandbox/debug-symbol flags recorded above;
+git diff --check and ad-hoc bundle verification pass. No DSP changes, playback or preferences used.
+Real Live drag/drop and minimise/quit behaviour still need the user check. Local build/Kipimo.app
+updated, /Applications unchanged under the session filesystem restriction. Added scripts/install-built.sh
+for the user's Terminal: signs with Kilele Local Signing before replacing the installed app, preventing
+another ad-hoc permission identity change if the login keychain is accessible there. Script syntax
+verified; installation/signing in the user's Terminal not yet confirmed. No commit/push/release.
+
+### 2026-12-01: drag/drop fix confirmed
+After receiving the install-built.sh instructions for the dock continuity fix, user confirmed
+“Alright it worked.” User confirmation recorded; no independent installed-bundle/signature or
+Live drag instrumentation performed in this follow-up.
+
+### 2026-12-05: lighter on the CPU
+
+Measured with `sample` (10 s) while Live was closed and the source was "All Mac sound" (the user's saved source):
+Kipimo ~7 % CPU (204 CPU minutes in 4 days). Causes: analysing digital silence at full rate (~6 %: the analysis
+worker ran every 4 ms, ~413 busy samples per 10 s), the 2 s Live theme check asking Launch Services for every running
+app's bundle id (~1 %), and the 2 s capture refresh listing every audio process even for All Mac sound.
+- `Capture.drainAudio`: after 5 s below −120 dBFS, blocks are skipped and the worker slows to 50 ms
+  (`CaptureWorker.setInterval`); the first block with sound goes back to 4 ms and is analysed.
+- Theme: checked when Live starts or quits (again 3 s after a quit, when Preferences.cfg is written), on light/dark
+  switches (AppleInterfaceThemeChangedNotification), and every 60 s as a safety net.
+- `targets()` returns at once for All Mac sound.
+- Verified: build; `kipimo selftest` all pass; installed Kipimo with All Mac sound and nothing playing ~1.4 % CPU
+  (analysis 14 busy samples per 10 s); silent `--file` + `--probe` test with 3 s tone / 10 s silence / 3 s tone:
+  meters settle to −inf before skipping starts, integrated unchanged by the silence, back to −20.0 at once when the
+  tone returns. User defaults exported before and diffed after (unchanged), re-imported. Not checked: with Live
+  playing, theme change after a real Live restart. Committed with the 2026-12-01 review fixes and released as 1.0.1 (2026-12-05).
+- coreaudiod still uses ~2–4 % while a global tap runs (All Mac sound); choosing Ableton Live as the source would
+  release the tap whenever Live is closed.

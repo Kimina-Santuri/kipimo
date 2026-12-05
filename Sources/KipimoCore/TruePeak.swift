@@ -66,6 +66,16 @@ struct TruePeakMeter {
         }
     }
 
+    /// Includes the delayed interpolation response at EOF, without feeding other meters silence.
+    mutating func finish() -> (Double, Double) {
+        var peak = (0.0, 0.0)
+        for _ in 0..<taps {
+            let p = process(left: 0, right: 0)
+            peak = (max(peak.0, p.0), max(peak.1, p.1))
+        }
+        return peak
+    }
+
     mutating func reset() {
         hist = [Double](repeating: 0, count: 4 * taps)
         pos = 0

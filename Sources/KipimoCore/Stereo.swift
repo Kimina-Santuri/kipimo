@@ -23,7 +23,12 @@ struct StereoMeter {
             return t > 1e-12 ? max(0, side / t) : 0
         }
         /// Positive = right louder, in dB.
-        var balance: Double { ll > 1e-12 && rr > 1e-12 ? 10 * log10(rr / ll) : 0 }
+        var balance: Double {
+            if ll <= 1e-12 && rr <= 1e-12 { return 0 }
+            if rr <= 1e-12 { return -.infinity }
+            if ll <= 1e-12 { return .infinity }
+            return 10 * log10(rr / ll)
+        }
         var energy: Double { ll + rr }
     }
 
@@ -61,6 +66,7 @@ struct StereoMeter {
 
     mutating func reset() {
         all = Averages(); bands = [Averages](repeating: Averages(), count: 4)
+        lastL = .zero; lastR = .zero
         for b in 0..<4 { for c in 0..<2 { for s in bandFilters[b][c].stages.indices { bandFilters[b][c].stages[s].reset() } } }
     }
 }

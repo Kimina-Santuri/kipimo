@@ -955,7 +955,7 @@ final class StereoModule: ModuleView {
         if textTick {
             let (_, bx, _) = boxes(r)
             let bal = s.balance
-            let balText = abs(bal) < 0.05 ? "centred" : "\(num(abs(bal))) dB \(bal > 0 ? "R" : "L")"
+            let balText = !bal.isFinite ? (bal > 0 ? "right only" : "left only") : abs(bal) < 0.05 ? "centred" : "\(num(abs(bal))) dB \(bal > 0 ? "R" : "L")"
             label("info", "width \(Int((s.width * 100).rounded()))% · balance \(balText)", at: NSPoint(x: bx, y: r.maxY - 10), font: sys(8),
                   color: abs(bal) >= 1.5 ? t.over : t.dim, width: 200)
         }

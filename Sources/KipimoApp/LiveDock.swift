@@ -17,6 +17,7 @@ final class LiveDock {
     private var settle: Timer?
     private var pushed: (window: AXUIElement, by: CGFloat)?
     private var lastLiveFrame: CGRect?
+    private var frameCache = DockFrameCache()
 
     static var trusted: Bool { AXIsProcessTrusted() }
     static func askForTrust() {
@@ -77,6 +78,8 @@ final class LiveDock {
     private func detach() {
         if let observer { CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode) }
         observer = nil; axApp = nil; window = nil; app = nil
+        frameCache.clear(); lastLiveFrame = nil
+        settle?.invalidate(); settle = nil
     }
 
     private static func attr<T>(_ el: AXUIElement, _ name: String) -> T? {
@@ -115,15 +118,34 @@ final class LiveDock {
 
     func update() {
         guard active else { return }
-        guard let app, let axApp, !app.isHidden, LiveDock.trusted else { onFrame?(nil, false, nil); return }
+        guard let app, let axApp, !app.isTerminated, !app.isHidden, LiveDock.trusted else {
+            frameCache.clear()
+            onFrame?(nil, false, nil)
+            return
+        }
         // The bar stays visible when another app is in front (just above Live's window, so that app covers both).
         let front = NSWorkspace.shared.frontmostApplication
         let liveFront = front?.processIdentifier == app.processIdentifier || front?.processIdentifier == getpid()
         // Follow Live's main window only: the largest standard window. Settings, export and other dialogs are ignored.
-        guard let w = LiveDock.mainWindow(axApp), let f = LiveDock.frame(of: w) else { onFrame?(nil, liveFront, nil); return }
+        // A failed AX read is not evidence that Live's window disappeared. Its UI thread
+        // may be busy with a drag/drop or a plug-in opening. Keep the previous placement.
+        if let window, let minimized: Bool = LiveDock.attr(window, kAXMinimizedAttribute), minimized {
+            frameCache.clear()
+        }
+        guard let w = LiveDock.mainWindow(axApp), let f = LiveDock.frame(of: w) else {
+            settle?.invalidate(); settle = nil
+            let held = frameCache.fallback(now: ProcessInfo.processInfo.systemUptime,
+                                           dragging: NSEvent.pressedMouseButtons & 1 != 0)
+            onFrame?(held?.frame, liveFront, held?.windowID)
+            return
+        }
         window = w
         let wid = LiveDock.windowID(pid: app.processIdentifier, frame: f)
-        let onFrame: (NSRect?) -> Void = { [weak self] r in self?.onFrame?(r, liveFront, wid) }
+        let onFrame: (NSRect) -> Void = { [weak self] r in
+            guard let self else { return }
+            self.frameCache.record(r, windowID: wid, now: ProcessInfo.processInfo.systemUptime)
+            self.onFrame?(r, liveFront, wid)
+        }
         let fullScreen: Bool = LiveDock.attr(w, "AXFullScreen") ?? false
         if fullScreen {
             // Live's own Space: lay the bar over the bottom edge of the screen (Live can't be moved there).
