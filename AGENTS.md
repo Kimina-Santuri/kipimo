@@ -421,3 +421,5 @@ octave (~20 px on a 430 px panel) apart, so three or more stacked on each other.
   upward (12 px, up to 3), each on a dark backing (panel colour 80 %, fading with the glow); the leader lines are gone.
   The hover readout stays at the top and now has the same backing. Selftest passes; installed and restarted (user
   defaults unchanged). User confirmed it works (2026-12-14); committed and pushed.
+- Released as **1.0.2** (2026-12-14, `scripts/release.sh`; tag v1.0.2 at 313c782, Kipimo.zip 495 KB, now "latest").
+  kimina.co.ke links to releases/latest and names no version, so no site change was needed.
