@@ -404,3 +404,20 @@ app's bundle id (~1 %), and the 2 s capture refresh listing every audio process 
   playing, theme change after a real Live restart. Committed with the 2026-12-01 review fixes and released as 1.0.1 (2026-12-05).
 - coreaudiod still uses ~2–4 % while a global tap runs (All Mac sound); choosing Ableton Live as the source would
   release the tap whenever Live is closed.
+
+## 2026-12-14: resonance labels no longer pile up
+
+User: in the spectrum the frequency numbers "are all on top of each other". Cause: the resonance labels (up to 6,
+including fading ones) only alternated between two lines with a fixed 62 px spacing guess; resonances can be half an
+octave (~20 px on a 430 px panel) apart, so three or more stacked on each other.
+- Now (`layoutResonanceLabels` in Modules.swift): text width measured; each label takes the first of up to 3 rows
+  (fewer on a short panel) where it clears its neighbours by 6 px; brightest first, so fading labels give way; a label
+  with no room is hidden (its band still glows); a thin line joins each label to its peak.
+- Verified: release build; selftest; the placement maths with six crowded low-end peaks (3 rows used, 0 overlaps, none
+  hidden). Not verified: on screen in the real app (no hidden test mode; a second instance would open a panel on
+  the user's screen). Installed in /Applications and restarted 2026-12-14 (signed Kilele Local Signing; user defaults unchanged); waiting for the user to look with real music.
+- Later the same day, user: "still not good"; asked for the peak labels at the bottom of the bands, with the hover
+  frequency readable at the top. Now: resonance labels sit at the bottom of the panel under their bands, rows stack
+  upward (12 px, up to 3), each on a dark backing (panel colour 80 %, fading with the glow); the leader lines are gone.
+  The hover readout stays at the top and now has the same backing. Selftest passes; installed and restarted (user
+  defaults unchanged). User confirmed it works (2026-12-14); committed and pushed.

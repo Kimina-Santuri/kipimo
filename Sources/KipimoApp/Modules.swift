@@ -536,6 +536,30 @@ final class SpectrumModule: ModuleView {
         return chosen.sorted()
     }
 
+    /// Resonance labels sit at the bottom of the panel, under their bands, leaving the top to the hover readout. They
+    /// never overlap: each takes the first of up to three rows (fewer on a short panel), stacking upward, where it clears
+    /// its neighbours by its measured width. Brightest first, so a label that is fading out gives way to a current one;
+    /// a label with no room is hidden (its band still glows). A dark backing keeps them readable over the filled curve.
+    private func layoutResonanceLabels(_ marks: [(slot: Int, cx: CGFloat, text: String, glow: CGFloat)],
+                                       _ pr: NSRect, _ color: NSColor, _ backing: NSColor) {
+        let font = mono(8, .semibold)
+        let rowHeight: CGFloat = 12, gap: CGFloat = 4
+        let maxRows = max(1, min(3, Int((pr.height * 0.4) / rowHeight)))
+        var rows: [[ClosedRange<CGFloat>]] = Array(repeating: [], count: maxRows)
+        for m in marks.sorted(by: { $0.glow != $1.glow ? $0.glow > $1.glow : $0.cx < $1.cx }) {
+            let w = ceil((m.text as NSString).size(withAttributes: [.font: font]).width) + 8
+            let x = min(max(m.cx, pr.minX + w / 2 + 2), pr.maxX - w / 2 - 2)
+            let span = (x - w / 2 - gap / 2)...(x + w / 2 + gap / 2)
+            guard let row = rows.indices.first(where: { r in rows[r].allSatisfy { !$0.overlaps(span) } }) else {
+                label("res\(m.slot)", "", at: .zero, font: font, color: color); continue
+            }
+            rows[row].append(span)
+            let top = pr.maxY - 3 - CGFloat(row + 1) * rowHeight
+            label("res\(m.slot)", m.text, at: NSPoint(x: x, y: top), font: font, color: color.withAlphaComponent(m.glow), align: .center, width: w,
+                  background: backing.withAlphaComponent(0.8 * m.glow))
+        }
+    }
+
     static func noteName(_ hz: Double) -> String {
         let midi = Int((69 + 12 * log2(hz / 440)).rounded())
         return "\(noteNames[(midi % 12 + 12) % 12])\(midi / 12 - 2)"
@@ -654,7 +678,7 @@ final class SpectrumModule: ModuleView {
             tracked.removeAll { $0.glow <= 0 }
             let glowColor = t.warn.blended(withFraction: 0.65, of: .white) ?? .white
             let avg = s.spectrumAverage, cur = s.spectrumA
-            var lastX = -1000.0 as CGFloat, lifted = false
+            var marks: [(slot: Int, cx: CGFloat, text: String, glow: CGFloat)] = []
             let order = tracked.indices.sorted { tracked[$0].index < tracked[$1].index }
             for slot in 0..<6 {
                 let key = "resCut\(slot)"
@@ -691,14 +715,11 @@ final class SpectrumModule: ModuleView {
                 wide.addLine(to: CGPoint(x: x(f[jr2]), y: pr.maxY)); wide.closeSubpath()
                 var shift = CGAffineTransform(translationX: -box.minX, y: -box.minY)
                 (gl.mask as? CAShapeLayer)?.path = wide.copy(using: &shift)
-                // Labels closer than their width take turns stepping up a line.
-                lifted = abs(cx - lastX) < 62 ? !lifted : false
-                lastX = cx
                 let hz = f[i]
                 let text = "\(hz >= 1000 ? String(format: "%.1fk", hz / 1000) : String(format: "%.0f", hz)) \(Self.noteName(hz))"
-                label("res\(slot)", text, at: NSPoint(x: min(max(cx, pr.minX + 26), pr.maxX - 26), y: pr.minY + 2 + (lifted ? 10 : 0)),
-                      font: mono(8, .semibold), color: glowColor.withAlphaComponent(g), align: .center, width: 60)
+                marks.append((slot, cx, text, g))
             }
+            layoutResonanceLabels(marks, pr, glowColor, t.panel)
         } else {
             tracked = []
             for slot in 0..<6 { shape("resCut\(slot)", path: nil); glowLayer(slot).opacity = 0; label("res\(slot)", "", at: .zero, font: mono(8), color: t.text) }
@@ -721,7 +742,8 @@ final class SpectrumModule: ModuleView {
             var level = "\(dbText(Double(s.spectrumA[i]))) dB"
             if settings.spectrumPeaks, s.spectrumHold.count == f.count { level += " (peak \(dbText(Double(s.spectrumHold[i]))))" }
             let text = "\(hz >= 1000 ? String(format: "%.2f kHz", hz / 1000) : String(format: "%.0f Hz", hz)) · \(note) · \(level)"
-            label("hover", text, at: NSPoint(x: min(max(h.x, pr.minX + 110), pr.maxX - 110), y: pr.minY + (filled ? 3 : 0)), font: mono(9), color: t.text, align: .center, width: 220)
+            label("hover", text, at: NSPoint(x: min(max(h.x, pr.minX + 110), pr.maxX - 110), y: pr.minY + (filled ? 3 : 0)), font: mono(9), color: t.text, align: .center, width: 220,
+                  background: t.panel.withAlphaComponent(0.8))
         } else {
             shape("cursor", path: nil)
             label("hover", "", at: .zero, font: mono(9), color: t.text)
