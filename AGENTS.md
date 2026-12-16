@@ -423,3 +423,11 @@ octave (~20 px on a 430 px panel) apart, so three or more stacked on each other.
   defaults unchanged). User confirmed it works (2026-12-14); committed and pushed.
 - Released as **1.0.2** (2026-12-14, `scripts/release.sh`; tag v1.0.2 at 313c782, Kipimo.zip 495 KB, now "latest").
   kimina.co.ke links to releases/latest and names no version, so no site change was needed.
+
+### 2026-12-16: 1.0.2 installed here and packaged for a friend's M2
+- /Applications/Kipimo.app replaced with the released 1.0.2 build (it still said 1.0.1). Verified: same signing
+  requirement as before, signature valid, binary matches the release, starts, Live helper copy is current. Bar and
+  meters not checked on screen.
+- CPU before the update, Live open: ~1 % of a core over 10 s; ~2 % average over two days.
+- `~/Desktop/Kipimo 1.0.2.zip`: release app + licence + install guide. Open: result of the first install on another
+  Mac (M2): Open Anyway, both permissions, bar on Live's window, Live helper.
