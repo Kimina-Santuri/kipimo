@@ -1449,3 +1449,131 @@ final class SpectrogramModule: ModuleView {
         }))
     }
 }
+
+// MARK: - Correlation
+
+/// Phase correlation on its own: the reading now, a −1…+1 bar with the lowest dip of the last 3 s held, and a short
+/// history so a moment that went out of phase can still be seen after it passed.
+/// +1 = mono, 0 = left and right unrelated (wide), below 0 = out of phase (parts cancel when played in mono).
+/// The measurement itself is the Stereo meter's (~300 ms average), for the whole mix or one of its four bands.
+final class CorrelationModule: ModuleView {
+    override var preferredWidth: CGFloat { 220 }
+    static let bandTitles = ["Lows < 150 Hz", "Mids 150 Hz–1.5 kHz", "Highs 1.5–7 kHz", "Air > 7 kHz"]
+    private var history: [(t: Double, v: Double)] = []   // v is NaN while silent
+    private var clock = 0.0
+    private var measuring: Int?
+
+    private func layout(_ r: NSRect) -> (track: NSRect, graph: NSRect?) {
+        let track = NSRect(x: r.minX + 1, y: r.minY + 24, width: r.width - 2, height: 6)
+        let top = track.maxY + 16
+        let graph = settings.correlationHistory > 0 && r.maxY - top >= 18 ? NSRect(x: r.minX, y: top, width: r.width, height: r.maxY - top) : nil
+        return (track, graph)
+    }
+    private func color(_ v: Double) -> NSColor { v < 0 ? theme.over : (v < 0.3 ? theme.warn : theme.ok) }
+
+    override func drawStatic(_ ctx: CGContext, _ r: NSRect) {
+        let t = theme
+        let (tr, graph) = layout(r)
+        let b = settings.correlationBand
+        drawText(b >= 0 && b < 4 ? Self.bandTitles[b] : "whole mix", at: NSPoint(x: r.maxX, y: r.minY - 16), font: sys(8), color: t.dim, align: .right)
+        t.grid.setFill(); NSBezierPath(roundedRect: tr, xRadius: 3, yRadius: 3).fill()
+        t.over.withAlphaComponent(0.18).setFill()
+        NSBezierPath(roundedRect: NSRect(x: tr.minX, y: tr.minY, width: tr.width / 2, height: tr.height), xRadius: 3, yRadius: 3).fill()
+        for (fx, text) in [(0.0, "−1"), (0.5, "0"), (0.75, "+.5"), (1.0, "+1")] {
+            let x = tr.minX + tr.width * CGFloat(fx)
+            line(ctx, CGPoint(x: x, y: tr.maxY + 1), CGPoint(x: x, y: tr.maxY + 3), t.dim)
+            drawText(text, at: NSPoint(x: min(max(x, tr.minX + 5), tr.maxX - 5), y: tr.maxY + 3), font: mono(7), color: t.dim, align: .center)
+        }
+        guard let g = graph else { return }
+        line(ctx, CGPoint(x: g.minX, y: g.midY), CGPoint(x: g.maxX, y: g.midY), t.grid)
+        line(ctx, CGPoint(x: g.minX, y: g.minY + g.height / 4), CGPoint(x: g.maxX, y: g.minY + g.height / 4), t.grid, 1, dash: [2, 3])
+        drawText("\(Int(settings.correlationHistory)) s", at: NSPoint(x: g.minX + 1, y: g.maxY - 9), font: mono(6), color: t.dim)
+    }
+
+    override func updateLayers(_ s: Snapshot, _ r: NSRect, dt: Double, textTick: Bool) {
+        let t = theme
+        let (tr, graph) = layout(r)
+        let b = settings.correlationBand
+        if measuring != b { measuring = b; history = [] }   // a different band: start the history again
+        clock += dt
+        // Silence (or a band with nothing in it) has no correlation worth showing.
+        let maxE = max(1e-12, s.bandEnergy.max() ?? 0)
+        let silent = max(s.rms.0, s.rms.1) < -60 || (b >= 0 && b < 4 && s.bandEnergy[b] < maxE * 1e-4)
+        let value = b >= 0 && b < 4 ? s.bandCorrelation[b] : s.correlation
+        let v = silent ? Double.nan : min(1, max(-1, value))
+        history.append((clock, v))
+        let keep = max(3, settings.correlationHistory)
+        if let i = history.firstIndex(where: { $0.t >= clock - keep }), i > 0 { history.removeFirst(i) }
+        let recent = history.filter { $0.t >= clock - 3 && !$0.v.isNaN }.map(\.v)
+        let lowest = recent.min()
+
+        func x(_ v: Double) -> CGFloat { tr.midX + CGFloat(v) * tr.width / 2 }
+        if v.isNaN {
+            shape("bar", path: nil); shape("hold", path: nil)
+        } else {
+            let p = CGMutablePath()
+            p.addRect(NSRect(x: min(tr.midX, x(v)), y: tr.minY, width: abs(x(v) - tr.midX), height: tr.height))
+            p.addEllipse(in: NSRect(x: x(v) - 5, y: tr.midY - 5, width: 10, height: 10))
+            shape("bar", path: p, fill: color(v))
+            if let lo = lowest, lo < v - 0.02 {
+                let hp = CGMutablePath(); hp.addRect(NSRect(x: x(lo) - 1, y: tr.minY - 3, width: 2, height: tr.height + 6))
+                shape("hold", path: hp, fill: lo < 0 ? t.over : t.dim)
+            } else { shape("hold", path: nil) }
+        }
+
+        if let g = graph, history.count > 1 {
+            let span = settings.correlationHistory
+            func gx(_ time: Double) -> CGFloat { g.maxX - CGFloat((clock - time) / span) * g.width }
+            func gy(_ v: Double) -> CGFloat { g.midY - CGFloat(v) * (g.height / 2 - 1) }
+            let lineP = CGMutablePath(), neg = CGMutablePath()
+            // One point per pixel column at most: the lowest value in it, so short dips aren't lost.
+            var col = Int.min, colV = Double.nan, colT = 0.0, drawing = false
+            var points: [(CGFloat, Double)] = []
+            for h in history where h.t >= clock - span {
+                let c = Int(gx(h.t))
+                if c != col {
+                    if col != Int.min { points.append((gx(colT), colV)) }
+                    col = c; colV = h.v; colT = h.t
+                } else if !h.v.isNaN { colV = colV.isNaN ? h.v : min(colV, h.v) }
+            }
+            if col != Int.min { points.append((gx(colT), colV)) }
+            var run: [(CGFloat, Double)] = []
+            func flush() {
+                guard run.count > 1 else { run = []; return }
+                // Out-of-phase part filled down from the zero line.
+                neg.move(to: CGPoint(x: run[0].0, y: g.midY))
+                for (px, pv) in run { neg.addLine(to: CGPoint(x: px, y: gy(min(0, pv)))) }
+                neg.addLine(to: CGPoint(x: run.last!.0, y: g.midY)); neg.closeSubpath()
+                run = []
+            }
+            for (px, pv) in points {
+                if pv.isNaN { drawing = false; flush(); continue }
+                let pt = CGPoint(x: px, y: gy(pv))
+                if drawing { lineP.addLine(to: pt) } else { lineP.move(to: pt); drawing = true }
+                run.append((px, pv))
+            }
+            flush()
+            shape("neg", path: neg, fill: t.over.withAlphaComponent(0.55))
+            shape("line", path: lineP, stroke: t.lineA, width: 1.3)
+        } else { shape("neg", path: nil); shape("line", path: nil) }
+
+        if textTick {
+            let text = v.isNaN ? "–" : String(format: "%+.2f", v).replacingOccurrences(of: "-", with: "−")
+            label("value", text, at: NSPoint(x: r.minX, y: r.minY - 1), font: mono(15, .semibold), color: v.isNaN ? t.dim : (v < 0 ? t.over : t.text), width: 80)
+            let note = v.isNaN ? "" : (v < 0 ? "out of phase" : (v < 0.3 ? "wide" : (v > 0.95 ? "mono" : "")))
+            let lowText = lowest.map { "lowest " + String(format: "%+.2f", $0).replacingOccurrences(of: "-", with: "−") } ?? ""
+            label("note", [note, lowText].filter { !$0.isEmpty }.joined(separator: " · "), at: NSPoint(x: r.maxX, y: r.minY + 4),
+                  font: sys(8), color: (lowest ?? 1) < 0 ? t.over : t.dim, align: .right, width: 140)
+        }
+    }
+
+    override func addItems(to menu: NSMenu) {
+        let bands = [(-1, "Whole mix")] + Self.bandTitles.enumerated().map { ($0.offset, $0.element) }
+        menu.addItem(submenu("Measure", bands.map { (v, n) in
+            Item(n, checked: settings.correlationBand == v) { [weak self] in self?.settings.correlationBand = v }
+        }))
+        menu.addItem(submenu("History", [(5.0, "5 s"), (10, "10 s"), (30, "30 s"), (0, "Off")].map { (v, n) in
+            Item(n, checked: settings.correlationHistory == v) { [weak self] in self?.settings.correlationHistory = v }
+        }))
+    }
+}

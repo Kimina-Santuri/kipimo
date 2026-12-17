@@ -13,7 +13,7 @@ app (SwiftPM, macOS 14.2+ for Core Audio process taps). Swahili *kipimo* = measu
 - `Sources/KipimoRing`: C lock-free SPSC ring (IOProc → analysis thread, no allocation on the audio side).
 - `Sources/KipimoApp`: `Capture.swift` (process tap on Live = bundle id `com.ableton.live*`, or any app, or all
   sound; private tap-only aggregate device; rebuilds every 2 s check when processes or format change),
-  `Modules.swift` (Loudness, VU, Spectrum, Stereo, Scope), `Bar.swift` (panel + layout), `LiveDock.swift`
+  `Modules.swift` (Loudness, VU, Spectrum, Spectrogram, Stereo, Correlation, Scope), `Bar.swift` (panel + layout), `LiveDock.swift`
   (Accessibility: bar above Live's main window, pushes Live down when there's no room, gives it back on quit or
   Floating), `main.swift` (app, menu bar item, settings), `Settings.swift` (UserDefaults `ke.co.kimina.kipimo`, theme).
 - `Sources/kipimo`: CLI. `kipimo selftest`, `kipimo analyze FILE`, `kipimo icon PNG`.
@@ -431,3 +431,17 @@ octave (~20 px on a 430 px panel) apart, so three or more stacked on each other.
 - CPU before the update, Live open: ~1 % of a core over 10 s; ~2 % average over two days.
 - `~/Desktop/Kipimo 1.0.2.zip`: release app + licence + install guide. Open: result of the first install on another
   Mac (M2): Open Anyway, both permissions, bar on Live's window, Live helper.
+
+### 2026-12-17: Correlation meter
+User asked for a correlation meter. Added **Correlation** as its own meter (`CorrelationModule`, Modules.swift), next
+to the Stereo meter's band bars, which stay. It shows the reading (−1…+1, "mono" / "wide" / "out of phase"), a bar
+with the lowest dip of the last 3 s held, and a history graph (5/10/30 s or off) with out-of-phase stretches filled red.
+Right-click → Measure: whole mix or one band (lows, mids, highs, air). It uses the existing StereoMeter values
+(~300 ms average); silence (RMS below −60 dBFS, or an empty band) shows "–" and a gap. Shown by default; a meter
+new to a saved order is now placed after the one before it in `Module.allCases` (Correlation lands after Stereo).
+Settings: `correlationBand`, `correlationHistory`.
+- Verified: release build; selftest all pass; `scripts/test/correlation-render.sh DIR` renders the meter off-screen
+  with made-up readings (dark, light, a band, an 80 px bar) and the PNGs look right; installed (Kilele Local Signing,
+  same requirement), running, ~1.7 % CPU idle with Live open (was ~1 %).
+- Not verified: on screen in the bar with real music, its place in the user's saved order, the menus clicked.
+  Not committed or released (version still says 1.0.2; the friend's zip is unchanged).

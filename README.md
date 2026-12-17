@@ -13,6 +13,9 @@ theme.
 - **Spectrogram**: the spectrum over time.
 - **Stereo**: a polar or Lissajous figure coloured by band (lows, mids, highs, air) with glowing trails, plus
   correlation per band.
+- **Correlation**: phase correlation on its own, from −1 (out of phase) through 0 (wide) to +1 (mono), with the
+  lowest dip of the last 3 s held and a history of the last 5, 10 or 30 s, so a moment that went out of phase still
+  shows after it passed. Right-click to measure the whole mix or one band (lows, mids, highs, air).
 - **Waveform**: DJ-style colours (3-band like rekordbox, or classic RGB), with Live's bars, beats, bar numbers and
   locators when the Kipimo helper runs in Live. It holds still when Live stops, so you can look at a section.
 

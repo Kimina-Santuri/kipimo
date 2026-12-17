@@ -101,7 +101,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         loudness.onReset = { [weak self] in self?.capture.analyzer?.resetLoudness() }
         modules = [loudness, VUModule(.vu, settings: settings), SpectrumModule(.spectrum, settings: settings),
                    SpectrogramModule(.spectrogram, settings: settings),
-                   StereoModule(.stereo, settings: settings), ScopeModule(.scope, settings: settings)]
+                   StereoModule(.stereo, settings: settings),
+                   CorrelationModule(.correlation, settings: settings), ScopeModule(.scope, settings: settings)]
         panel = BarPanel()
         bar = BarView(settings: settings, modules: modules)
         panel.contentView = bar

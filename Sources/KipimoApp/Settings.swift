@@ -2,7 +2,7 @@ import AppKit
 import KipimoCore
 
 enum Module: String, CaseIterable {
-    case loudness, vu, spectrum, spectrogram, stereo, scope
+    case loudness, vu, spectrum, spectrogram, stereo, correlation, scope
     var title: String {
         switch self {
         case .loudness: return "Loudness"
@@ -10,6 +10,7 @@ enum Module: String, CaseIterable {
         case .spectrum: return "Spectrum"
         case .spectrogram: return "Spectrogram"
         case .stereo: return "Stereo"
+        case .correlation: return "Correlation"
         case .scope: return "Scope"
         }
     }
@@ -140,6 +141,16 @@ final class Settings {
         get { d.object(forKey: "stereoMeters") as? Bool ?? false }
         set { d.set(newValue, forKey: "stereoMeters"); changed() }
     }
+    /// Correlation meter: which part of the sound it measures: −1 = the whole mix, 0…3 = Low, Mid, High, Air.
+    var correlationBand: Int {
+        get { d.object(forKey: "correlationBand") as? Int ?? -1 }
+        set { d.set(newValue, forKey: "correlationBand"); changed() }
+    }
+    /// Correlation meter: seconds of history drawn under the bar (0 = no history).
+    var correlationHistory: Double {
+        get { d.object(forKey: "correlationHistory") as? Double ?? 10 }
+        set { d.set(newValue, forKey: "correlationHistory"); changed() }
+    }
     /// Stereo figure: "polar" (half circle, mono straight up) or "lissajous" (classic goniometer).
     var stereoView: String {
         get { d.string(forKey: "stereoView") ?? "polar" }
@@ -210,7 +221,14 @@ final class Settings {
     var moduleOrder: [Module] {
         get {
             let saved = (d.stringArray(forKey: "moduleOrder") ?? []).compactMap(Module.init(rawValue:))
-            return saved + Module.allCases.filter { !saved.contains($0) }
+            // A meter added in a new version goes right after the one before it in the list (Correlation after Stereo).
+            var order = saved
+            for m in Module.allCases where !order.contains(m) {
+                let all = Module.allCases
+                let before = all[..<all.firstIndex(of: m)!].last { order.contains($0) }
+                order.insert(m, at: before.map { order.firstIndex(of: $0)! + 1 } ?? order.count)
+            }
+            return order
         }
         set { d.set(newValue.map(\.rawValue), forKey: "moduleOrder"); changed() }
     }
