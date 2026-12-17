@@ -445,3 +445,6 @@ Settings: `correlationBand`, `correlationHistory`.
   same requirement), running, ~1.7 % CPU idle with Live open (was ~1 %).
 - Not verified: on screen in the bar with real music, its place in the user's saved order, the menus clicked.
   Not committed or released (version still says 1.0.2; the friend's zip is unchanged).
+- Released as **1.0.3** (2026-12-17, `scripts/release.sh`; meter commit f8de085, tag v1.0.3 at 80950b5) and
+  installed here from the release build. kimina.co.ke links to releases/latest, so no site change. The friend's
+  Desktop zip is still 1.0.2.
